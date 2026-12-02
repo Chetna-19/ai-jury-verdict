@@ -1,0 +1,117 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: jury
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jury}
+      POSTGRES_DB: jury
+    volumes:
+    - pg:/var/lib/postgresql/data
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U jury
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  valkey:
+    image: valkey/valkey:8
+    command:
+    - valkey-server
+    - --appendonly
+    - 'yes'
+    volumes:
+    - queue:/data
+  qdrant:
+    image: qdrant/qdrant:v1.13.4
+    volumes:
+    - vectors:/qdrant/storage
+  neo4j:
+    image: neo4j:5-community
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-jurygraph123}
+    volumes:
+    - graph:/data
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+    - models:/root/.ollama
+  api:
+    build: ./backend
+    environment: &id001
+      DATABASE_URL: postgresql+psycopg://jury:${POSTGRES_PASSWORD:-jury}@postgres/jury
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-jurygraph123}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      OLLAMA_FAST_MODEL: ${OLLAMA_FAST_MODEL:-}
+      OLLAMA_DETAILED_MODEL: ${OLLAMA_DETAILED_MODEL:-}
+      OLLAMA_REQUEST_TIMEOUT_SECONDS: ${OLLAMA_REQUEST_TIMEOUT_SECONDS:-600}
+      LEGAL_SOURCE_HOSTS: ${LEGAL_SOURCE_HOSTS:-}
+    volumes:
+    - files:/data
+    - cache:/root/.cache
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_started
+    ports:
+    - 127.0.0.1:8000:8000
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen("http://localhost:8000/api/health")
+      interval: 10s
+      timeout: 5s
+      retries: 60
+  worker:
+    build: ./backend
+    command:
+    - celery
+    - -A
+    - app.tasks.celery
+    - worker
+    - --loglevel=INFO
+    - --concurrency=1
+    environment: *id001
+    volumes:
+    - files:/data
+    - cache:/root/.cache
+    depends_on:
+      api:
+        condition: service_healthy
+      valkey:
+        condition: service_started
+      qdrant:
+        condition: service_started
+      neo4j:
+        condition: service_started
+      ollama:
+        condition: service_started
+  scheduler:
+    build: ./backend
+    command:
+    - celery
+    - -A
+    - app.tasks.celery
+    - beat
+    - --loglevel=INFO
+    environment: *id001
+    depends_on:
+      api:
+        condition: service_healthy
+      valkey:
+        condition: service_started
+  web:
+    build: ./frontend
+    ports:
+    - 127.0.0.1:5173:5173
+volumes:
+  pg: {}
+  queue: {}
+  vectors: {}
+  graph: {}
+  models: {}
+  files: {}
+  cache: {}
